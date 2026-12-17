@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!requirements.txt
+!app/
+!app/**/*.py
+!deploy/
+!deploy/dynamodb.json
+!deploy/start.py
+!deploy/LocalDatabase.java
