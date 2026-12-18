@@ -59,9 +59,11 @@ def get_results_repository(
     return ResultsRepository(db)
 
 
+@lru_cache(maxsize=1)
 def get_domains_repository(
     db: Annotated[Database, Depends(get_database)],
 ) -> DomainsRepository:
+    """Reuse the catalog cache across requests for the same database."""
     return DomainsRepository(db)
 
 

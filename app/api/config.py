@@ -1,16 +1,16 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-
-from app.config import Settings, get_settings
-from app.dependencies import get_domains_repository, get_rounds_repository
-from app.db import DatabaseError
-from app.db.repository import DomainsRepository, RoundsRepository
 from datetime import datetime
 
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 
+from app.config import Settings, get_settings
+from app.db import DatabaseError
 from app.db.models import RoundStatus
+from app.db.repository import DomainsRepository, RoundsRepository
+from app.db.repository.rounds_repository import MultipleActiveRoundsError
+from app.dependencies import get_domains_repository, get_rounds_repository
 
 
 class SubdomainConfig(BaseModel):
@@ -52,17 +52,26 @@ class ConfigResponse(BaseModel):
 router = APIRouter(tags=["config"])
 
 
-@router.get("/config", response_model=ConfigResponse, summary="Get public portal configuration")
-async def get_config(
+@router.get(
+    "/config",
+    response_model=ConfigResponse,
+    summary="Get public portal configuration",
+    responses={409: {"description": "Multiple rounds are active in the current cycle."}},
+)
+def get_config(
     settings: Settings = Depends(get_settings),
     domains_repository: DomainsRepository = Depends(get_domains_repository),
     rounds_repository: RoundsRepository = Depends(get_rounds_repository),
 ) -> ConfigResponse:
     """Return enrollment settings, catalog, and active round for the frontend."""
     try:
-        domains = domains_repository.get_domains()
-        subdomains = domains_repository.get_subdomains()
         active_round = rounds_repository.get_active_round(settings.current_cycle)
+        domains, subdomains = domains_repository.get_catalog()
+    except MultipleActiveRoundsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="multiple_active_rounds",
+        ) from exc
     except DatabaseError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

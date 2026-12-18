@@ -65,7 +65,7 @@ def _to_http_exception(exc: Exception) -> HTTPException:
     response_model=AttemptResponse,
     summary="Start a round attempt",
 )
-async def attempt_endpoint(
+def attempt_endpoint(
     application_id: str,
     round_id: Annotated[int, Path(ge=1)],
     user: User = Depends(get_current_user),
@@ -139,7 +139,7 @@ async def attempt_endpoint(
     response_model=ResponseOut,
     summary="Submit a response for a question",
 )
-async def submit_response_endpoint(
+def submit_response_endpoint(
     application_id: str,
     round_id: Annotated[int, Path(ge=1)],
     payload: RespondRequest,
@@ -215,7 +215,7 @@ async def submit_response_endpoint(
     response_model=ResponseOut,
     summary="Update a round 2 submission",
 )
-async def update_response_endpoint(
+def update_response_endpoint(
     application_id: str,
     round_id: Annotated[int, Path(ge=1)],
     payload: RespondRequest,
@@ -287,7 +287,7 @@ async def update_response_endpoint(
     response_model=ResultResponse,
     summary="Get my round result",
 )
-async def result_endpoint(
+def result_endpoint(
     application_id: str,
     round_id: Annotated[int, Path(ge=1)],
     user: User = Depends(get_current_user),
@@ -349,7 +349,7 @@ async def result_endpoint(
     response_model=RoundStatusResponse,
     summary="Get round status",
 )
-async def round_status_endpoint(
+def round_status_endpoint(
     round_id: Annotated[int, Path(ge=1)],
     settings: Settings = Depends(get_settings),
     rounds: RoundsRepository = Depends(get_rounds_repository),

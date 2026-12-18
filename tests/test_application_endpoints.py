@@ -77,35 +77,35 @@ class ApplicationEndpointsTests(unittest.TestCase):
         ))
 
     def test_creation_and_duplicate(self):
-        response = self.client.post("/application", json={"domain": "TECH", "subdomain": "WEB"})
+        response = self.client.post("/applications", json={"domain": "TECH", "subdomain": "WEB"})
         self.assertEqual(response.status_code, 201, response.text)
         saved = self.apps.get_application("u1", 2027, response.json()["id"])
         self.assertEqual(saved.user_id, "u1")
         self.assertEqual(response.json()["status"], "in_progress")
-        self.assertEqual(self.client.post("/application", json={"domain": "TECH", "subdomain": "WEB"}).status_code, 409)
+        self.assertEqual(self.client.post("/applications", json={"domain": "TECH", "subdomain": "WEB"}).status_code, 409)
 
     def test_selection_flags_and_catalog(self):
         payload = {"domain": "TECH", "subdomain": "WEB"}
         self.settings.enrollment_open = False
-        self.assertEqual(self.client.post("/application", json=payload).status_code, 403)
+        self.assertEqual(self.client.post("/applications", json=payload).status_code, 403)
         self.settings.enrollment_open = True
         self.settings.domain_selection_enabled = False
-        self.assertEqual(self.client.post("/application", json=payload).status_code, 403)
+        self.assertEqual(self.client.post("/applications", json=payload).status_code, 403)
         self.settings.domain_selection_enabled = True
         for payload in ({"domain": "OTHER", "subdomain": "WEB"}, {"domain": "TECH", "subdomain": "OTHER"}):
-            self.assertEqual(self.client.post("/application", json=payload).status_code, 400)
+            self.assertEqual(self.client.post("/applications", json=payload).status_code, 400)
 
     def test_no_client_identity_or_cycle_override(self):
         for extra in ({"user_id": "u2"}, {"cycle": 2026}, {"status": "accepted"}):
-            response = self.client.post("/application", json={"domain": "TECH", "subdomain": "WEB", **extra})
+            response = self.client.post("/applications", json={"domain": "TECH", "subdomain": "WEB", **extra})
             self.assertEqual(response.status_code, 422)
-        self.assertEqual(self.client.post("/application", json={"domain": " ", "subdomain": "WEB"}).status_code, 422)
+        self.assertEqual(self.client.post("/applications", json={"domain": " ", "subdomain": "WEB"}).status_code, 422)
 
     def test_list_only_owned_applications_across_cycles(self):
         first = self.seed_application()
         self.seed_application("other", "u2")
         old = self.seed_application("old", cycle=2026)
-        response = self.client.get("/application")
+        response = self.client.get("/applications")
         self.assertEqual(response.status_code, 200)
         self.assertEqual({a["id"] for a in response.json()}, {first.id, old.id})
 
@@ -133,49 +133,49 @@ class ApplicationEndpointsTests(unittest.TestCase):
 
     def test_authentication_required(self):
         self.app.dependency_overrides.pop(get_current_user)
-        self.assertEqual(self.client.get("/application").status_code, 401)
+        self.assertEqual(self.client.get("/applications").status_code, 401)
         self.assertEqual(self.client.get("/dashboard").status_code, 401)
-        self.assertEqual(self.client.post("/application", json={"domain": "TECH", "subdomain": "WEB"}).status_code, 401)
+        self.assertEqual(self.client.post("/applications", json={"domain": "TECH", "subdomain": "WEB"}).status_code, 401)
 
     def test_database_failure_is_503(self):
         with patch.object(self.apps.__class__, "get_applications_from_user", side_effect=DatabaseError("offline")):
-            self.assertEqual(self.client.get("/application").status_code, 503)
+            self.assertEqual(self.client.get("/applications").status_code, 503)
             self.assertEqual(self.client.get("/dashboard").status_code, 503)
 
     def test_withdrawal_deletes_application_and_allows_reselection(self):
         payload = {"domain": "TECH", "subdomain": "WEB"}
-        created = self.client.post("/application", json=payload).json()
-        response = self.client.delete(f"/application/{created['id']}")
+        created = self.client.post("/applications", json=payload).json()
+        response = self.client.delete(f"/applications/{created['id']}")
         self.assertEqual(response.status_code, 204, response.text)
         self.assertEqual(response.content, b"")
         self.assertIsNone(self.apps.get_application("u1", 2027, created["id"]))
-        self.assertEqual(self.client.get("/application").json(), [])
+        self.assertEqual(self.client.get("/applications").json(), [])
         self.assertEqual(self.client.get("/dashboard").json(), {"applications": []})
-        self.assertEqual(self.client.delete(f"/application/{created['id']}").status_code, 404)
-        self.assertEqual(self.client.post("/application", json=payload).status_code, 201)
+        self.assertEqual(self.client.delete(f"/applications/{created['id']}").status_code, 404)
+        self.assertEqual(self.client.post("/applications", json=payload).status_code, 201)
 
     def test_withdrawal_requires_authentication_and_ownership(self):
         self.seed_application("owned")
         self.seed_application("other", "u2")
         for application_id in ("other", "missing"):
-            response = self.client.delete(f"/application/{application_id}")
+            response = self.client.delete(f"/applications/{application_id}")
             self.assertEqual(response.status_code, 404)
             self.assertEqual(response.json()["detail"], "application_not_found")
         self.assertIsNotNone(self.apps.get_application("u2", 2027, "other"))
         self.app.dependency_overrides.pop(get_current_user)
-        self.assertEqual(self.client.delete("/application/owned").status_code, 401)
+        self.assertEqual(self.client.delete("/applications/owned").status_code, 401)
 
     def test_withdrawal_requires_current_cycle_and_open_selection(self):
         self.seed_application()
         self.seed_application("old", cycle=2026)
-        response = self.client.delete("/application/old")
+        response = self.client.delete("/applications/old")
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["detail"], "inactive_cycle")
         for setting, detail in (("enrollment_open", "enrollment_closed"),
                                 ("domain_selection_enabled", "domain_selection_disabled")):
             with self.subTest(setting=setting):
                 setattr(self.settings, setting, False)
-                response = self.client.delete("/application/app-1")
+                response = self.client.delete("/applications/app-1")
                 self.assertEqual(response.status_code, 403)
                 self.assertEqual(response.json()["detail"], detail)
                 setattr(self.settings, setting, True)
@@ -187,7 +187,7 @@ class ApplicationEndpointsTests(unittest.TestCase):
         for application_status in (ApplicationStatus.ACCEPTED, ApplicationStatus.REJECTED):
             with self.subTest(status=application_status):
                 self.apps.update_application_status("u1", 2027, "app-1", application_status)
-                response = self.client.delete("/application/app-1")
+                response = self.client.delete("/applications/app-1")
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["detail"], "application_not_in_progress")
 
@@ -220,7 +220,7 @@ class ApplicationEndpointsTests(unittest.TestCase):
                         created_at=NOW, last_modified_at=NOW,
                     ), "u1")
                 before = dict(self.db.items)
-                response = self.client.delete("/application/app-1")
+                response = self.client.delete("/applications/app-1")
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json()["detail"], "application_has_activity")
                 self.assertEqual(self.db.items, before)
@@ -235,7 +235,7 @@ class ApplicationEndpointsTests(unittest.TestCase):
             cycle=2027, round_number=1, application_id="other", question_ids=[],
             started_at=NOW, created_at=NOW, last_modified_at=NOW,
         ))
-        self.assertEqual(self.client.delete("/application/app-1").status_code, 204)
+        self.assertEqual(self.client.delete("/applications/app-1").status_code, 204)
         self.assertIsNotNone(self.apps.get_application("u2", 2027, "other"))
 
     def test_concurrent_round_start_blocks_withdrawal(self):
@@ -247,10 +247,10 @@ class ApplicationEndpointsTests(unittest.TestCase):
             delete(repository, application)
 
         with patch.object(ApplicationsRepository, "delete_unstarted_application", start_before_delete):
-            response = self.client.delete("/application/app-1")
+            response = self.client.delete("/applications/app-1")
         self.assertEqual(response.status_code, 409)
         self.assertIsNotNone(self.apps.get_application("u1", 2027, "app-1"))
-        self.assertEqual(self.client.delete("/application/app-1").status_code, 409)
+        self.assertEqual(self.client.delete("/applications/app-1").status_code, 409)
 
     def test_concurrent_status_change_blocks_withdrawal(self):
         self.seed_application()
@@ -261,16 +261,16 @@ class ApplicationEndpointsTests(unittest.TestCase):
             delete(repository, application)
 
         with patch.object(ApplicationsRepository, "delete_unstarted_application", accept_before_delete):
-            self.assertEqual(self.client.delete("/application/app-1").status_code, 409)
+            self.assertEqual(self.client.delete("/applications/app-1").status_code, 409)
         self.assertEqual(self.apps.get_application("u1", 2027, "app-1").status, ApplicationStatus.ACCEPTED)
 
     def test_withdrawal_prevents_later_round_start_and_returns_database_errors(self):
         self.seed_application()
         with patch.object(ApplicationsRepository, "has_round_activity", side_effect=DatabaseError("offline")):
-            response = self.client.delete("/application/app-1")
+            response = self.client.delete("/applications/app-1")
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.json()["detail"], "database_unavailable")
-        self.assertEqual(self.client.delete("/application/app-1").status_code, 204)
+        self.assertEqual(self.client.delete("/applications/app-1").status_code, 204)
         with self.assertRaises(ConditionFailedError):
             self.apps.mark_activity_started("u1", 2027, "app-1")
 
@@ -291,7 +291,7 @@ class ApplicationEndpointsTests(unittest.TestCase):
         response = self.client.post("/applications/app-1/rounds/1/attempt")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(self.db.items[("USER#u1", "CYCLE#2027#APPL#app-1")]["withdrawal_locked"])
-        self.assertEqual(self.client.delete("/application/app-1").status_code, 409)
+        self.assertEqual(self.client.delete("/applications/app-1").status_code, 409)
 
     def test_start_attempt_endpoint_cannot_write_after_concurrent_withdrawal(self):
         application = self.seed_application()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 from datetime import datetime, timezone
+from threading import Lock
+from time import monotonic
 from boto3.dynamodb.conditions import Attr
 
 from ..db import Database
@@ -29,6 +31,8 @@ class DomainsRepository:
         Writes preserve caller-supplied timestamps.
     """
 
+    CATALOG_TTL_SECONDS = 60
+
     @staticmethod
     def _domain_pk(code: str) -> str:
         """Build the partition key for a domain catalog record.
@@ -53,6 +57,32 @@ class DomainsRepository:
             db: Shared DynamoDB ``Database`` instance.
         """
         self.db = db
+        self._catalog_lock = Lock()
+        self._catalog: tuple[tuple[Domain, ...], tuple[Subdomain, ...]] | None = None
+        self._expires_at = 0.0
+
+    def get_catalog(self) -> tuple[tuple[Domain, ...], tuple[Subdomain, ...]]:
+        """Load both catalog levels with one scan per refresh, even under concurrent reads."""
+        with self._catalog_lock:
+            if self._catalog is None or monotonic() >= self._expires_at:
+                items = self.db.scan(filter_condition=Attr(self.db.PK).begins_with("DOMAIN#"))
+                domains = []
+                subdomains = []
+                for item in items:
+                    sk = item[self.db.SK]
+                    if sk == "SELF":
+                        domains.append(self._from_domain_item(item))
+                    elif sk.startswith("SUBDOMAIN#"):
+                        subdomains.append(self._from_subdomain_item(item))
+                domains.sort(key=lambda domain: domain.code)
+                subdomains.sort(key=lambda sub: (sub.domain_code, sub.code))
+                self._catalog = tuple(domains), tuple(subdomains)
+                self._expires_at = monotonic() + self.CATALOG_TTL_SECONDS
+            return self._catalog
+
+    def _invalidate_catalog(self) -> None:
+        with self._catalog_lock:
+            self._catalog = None
 
     @staticmethod
     def _domain_sk(code: str) -> str:
@@ -206,6 +236,7 @@ class DomainsRepository:
         domain.created_at = datetime.now(timezone.utc)
         domain.last_modified_at = datetime.now(timezone.utc)
         self.db.put_item(self._to_domain_item(domain), overwrite=False)
+        self._invalidate_catalog()
         return domain
 
     def get_domain(self, code: str) -> Domain | None:
@@ -261,6 +292,7 @@ class DomainsRepository:
         self.db.put_item(
             self._to_domain_item(domain), condition=Attr(self.db.PK).exists()
         )
+        self._invalidate_catalog()
         return domain
 
     def create_subdomain(self, subdomain: Subdomain) -> Subdomain:
@@ -279,6 +311,7 @@ class DomainsRepository:
         subdomain.created_at = datetime.now(timezone.utc)
         subdomain.last_modified_at = datetime.now(timezone.utc)
         self.db.put_item(self._to_subdomain_item(subdomain), overwrite=False)
+        self._invalidate_catalog()
         return subdomain
 
     def get_subdomain(self, domain_code: str, code: str) -> Subdomain | None:
@@ -342,4 +375,5 @@ class DomainsRepository:
             self._to_subdomain_item(subdomain),
             condition=Attr(self.db.PK).exists(),
         )
+        self._invalidate_catalog()
         return subdomain
