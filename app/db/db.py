@@ -1,4 +1,5 @@
 import os
+from threading import local
 from typing import Optional, Iterable, Any
 from decimal import Decimal
 from datetime import datetime, timezone
@@ -32,12 +33,24 @@ class Database:
         self.PK = "PK"
         self.SK = "SK"
         self.table_name = os.getenv("DYNAMODB_TABLE_NAME")
-        self.resource = boto3.resource(
-            "dynamodb",
-            region_name=os.getenv("AWS_REGION"),
-            endpoint_url=os.getenv("DYNAMODB_ENDPOINT_URL"),
-        )
-        self.table = self.resource.Table(self.table_name)
+        self._region = os.getenv("AWS_REGION")
+        self._endpoint = os.getenv("DYNAMODB_ENDPOINT_URL")
+        self._worker = local()
+
+    @property
+    def resource(self):
+        """The Database wrapper is shared, but boto3 resources belong to one worker thread."""
+        if not hasattr(self._worker, "resource"):
+            self._worker.resource = boto3.Session().resource(
+                "dynamodb", region_name=self._region, endpoint_url=self._endpoint
+            )
+        return self._worker.resource
+
+    @property
+    def table(self):
+        if not hasattr(self._worker, "table"):
+            self._worker.table = self.resource.Table(self.table_name)
+        return self._worker.table
 
     def check_connection(self) -> None:
         """Raise ``DatabaseError`` if the configured DynamoDB table is unreachable."""

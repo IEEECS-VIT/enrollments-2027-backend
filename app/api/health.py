@@ -17,7 +17,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse, summary="Check service and database health")
-async def health(database: Database = Depends(get_database)) -> HealthResponse:
+def health(database: Database = Depends(get_database)) -> HealthResponse:
     """Check service liveness and connectivity to the configured DynamoDB table."""
     try:
         database.check_connection()

@@ -260,9 +260,11 @@ class DynamoDBIntegrationTests(unittest.TestCase):
                 self.assertEqual(domains.get_subdomain("TECH", "WEB"), subdomain)
                 self.assertEqual(domains.get_subdomains("TECH"), [subdomain])
                 self.assertEqual(domains.get_subdomains(), [subdomain])
+                self.assertEqual(domains.get_catalog(), ((domain,), (subdomain,)))
                 renamed = subdomain.model_copy(update={"name": "Web Development"})
                 domains.update_subdomain(renamed)
                 self.assertEqual(domains.get_subdomain("TECH", "WEB"), renamed)
+                self.assertEqual(domains.get_catalog(), ((domain,), (renamed,)))
                 self._check_application_withdrawal(db, user)
             finally:
                 table.delete()
@@ -278,10 +280,10 @@ class DynamoDBIntegrationTests(unittest.TestCase):
         applications = ApplicationsRepository(db)
         payload = {"domain": "TECH", "subdomain": "WEB"}
 
-        created = client.post("/application", json=payload)
+        created = client.post("/applications", json=payload)
         self.assertEqual(created.status_code, 201, created.text)
         application_id = created.json()["id"]
-        endpoint = f"/application/{application_id}"
+        endpoint = f"/applications/{application_id}"
         snapshot = applications.get_application(user.id, 2027, application_id)
         self.assertIsNotNone(snapshot)
         response = client.delete(endpoint)
@@ -295,7 +297,7 @@ class DynamoDBIntegrationTests(unittest.TestCase):
 
         # Re-selection is allowed, but a subsequently started operation must
         # defeat deletion even when the caller holds a pre-start snapshot.
-        self.assertEqual(client.post("/application", json=payload).status_code, 201)
+        self.assertEqual(client.post("/applications", json=payload).status_code, 201)
         snapshot = applications.get_application(user.id, 2027, application_id)
         applications.mark_activity_started(user.id, 2027, application_id)
         with self.assertRaises(ConditionFailedError):

@@ -23,7 +23,7 @@ from app.dependencies import (
 router = APIRouter(tags=["applications"])
 
 
-@router.get("/application", response_model=list[ApplicationOut], summary="List my applications")
+@router.get("/applications", response_model=list[ApplicationOut], summary="List my applications")
 def list_applications_endpoint(
     user: User = Depends(get_current_user),
     applications: ApplicationsRepository = Depends(get_applications_repository),
@@ -35,7 +35,7 @@ def list_applications_endpoint(
         raise HTTPException(status_code=503, detail="database_unavailable") from exc
 
 
-@router.post("/application", response_model=ApplicationOut, status_code=status.HTTP_201_CREATED,
+@router.post("/applications", response_model=ApplicationOut, status_code=status.HTTP_201_CREATED,
              summary="Create my application")
 def create_application_endpoint(
     payload: CreateApplicationRequest,
@@ -63,7 +63,7 @@ def create_application_endpoint(
 
 
 @router.delete(
-    "/application/{application_id}",
+    "/applications/{application_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     summary="Withdraw my application",

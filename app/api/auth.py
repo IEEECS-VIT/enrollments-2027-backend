@@ -11,7 +11,7 @@ from app.dependencies import get_users_repository
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/login", response_model=LoginResponse, summary="Sign in with Google")
-async def login_endpoint(
+def login_endpoint(
     claims: FirebaseClaims = Depends(get_token_claims),
     users: UsersRepository = Depends(get_users_repository),
 ) -> LoginResponse:
@@ -49,7 +49,7 @@ async def login_endpoint(
     return login(claims, users)
 
 @router.post("/register", response_model=LoginResponse, summary="Complete first-time registration")
-async def register_endpoint(
+def register_endpoint(
     payload: RegisterRequest,
     claims: FirebaseClaims = Depends(get_token_claims),
     users: UsersRepository = Depends(get_users_repository),
@@ -101,7 +101,7 @@ async def register_endpoint(
     return LoginResponse(status="registered", user=result.user)
 
 @router.get("/me", response_model=LoginResponse, summary="Get current user")
-async def me_endpoint(
+def me_endpoint(
     claims: FirebaseClaims = Depends(get_token_claims),
     users: UsersRepository = Depends(get_users_repository),
 ) -> LoginResponse:

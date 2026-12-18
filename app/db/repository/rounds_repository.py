@@ -10,6 +10,10 @@ from ..db import Database
 from ..models import Round, RoundStatus
 
 
+class MultipleActiveRoundsError(ValueError):
+    """A cycle has conflicting active rounds."""
+
+
 class RoundsRepository:
     """Repository for managing ``Round`` records in DynamoDB.
 
@@ -174,7 +178,7 @@ class RoundsRepository:
             DatabaseError: If a DynamoDB operation fails.
             ValueError: If key parsing or model validation fails.
             KeyError: If a stored item is missing a required attribute.
-            ValueError: If more than one round is active in the cycle.
+            MultipleActiveRoundsError: If more than one round is active in the cycle.
 
         Notes:
             This lookup detects multiple active rounds but does not enforce
@@ -186,7 +190,7 @@ class RoundsRepository:
             filter_condition=Attr("status").eq(RoundStatus.ACTIVE.value),
         )
         if len(items) > 1:
-            raise ValueError(f"Cycle {cycle} has multiple active rounds")
+            raise MultipleActiveRoundsError(f"Cycle {cycle} has multiple active rounds")
         return self._from_item(items[0]) if items else None
 
     def update_round(self, round_: Round) -> Round:
