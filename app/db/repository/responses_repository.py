@@ -58,6 +58,8 @@ class ResponsesRepository:
         items = self.db.query(
             self._pk(cycle, round_number, application_id),
             sk_begins_with="RESPONSE#",
+            # The frontend can reload immediately after submitting or editing.
+            consistent_read=True,
         )
         return [
             self._from_item(item, cycle, round_number, application_id) for item in items

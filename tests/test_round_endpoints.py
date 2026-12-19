@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.auth.dependencies import FirebaseClaims, get_token_claims
 from app.config import Settings, get_settings
-from app.db import ConditionFailedError, Database
+from app.db import ConditionFailedError, Database, DatabaseError
 from app.db.models import (
     Application,
     ApplicationStatus,
@@ -151,6 +151,7 @@ class RoundEndpointsTests(unittest.TestCase):
         self.app.dependency_overrides[get_settings] = lambda: self.settings
         self.app.dependency_overrides[get_token_claims] = lambda: self.active_claims
         self.client = TestClient(self.app)
+        self.addCleanup(self.client.close)
 
         self.users = UsersRepository(self.db)
         self.apps = ApplicationsRepository(self.db)
@@ -397,6 +398,11 @@ class RoundEndpointsTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(ok.json()["response"], "a")
 
+        # Even the owner cannot retrieve timed quiz answers.
+        readback = self.client.get("/applications/app-1/rounds/1/responses")
+        self.assertEqual(readback.status_code, 403)
+        self.assertEqual(readback.json(), {"detail": "responses_only_available_in_round_2"})
+
         # Duplicate submission on same R1 question blocked
         dup = self.client.post(
             "/applications/app-1/rounds/1/respond",
@@ -498,6 +504,22 @@ class RoundEndpointsTests(unittest.TestCase):
         self.assertEqual(edited.json()["response"], "https://github.com/a/v2")
         self.assertEqual(edited.json()["created_at"], created_at)
 
+        # A fresh client has no browser-local receipt. The server returns the latest edit.
+        path = "/applications/app-1/rounds/2/responses"
+        expected = [{
+            "question_id": "proj-1",
+            "response": "https://github.com/a/v2",
+            "created_at": created_at,
+            "last_modified_at": edited.json()["last_modified_at"],
+        }]
+        fresh_client = TestClient(self.app)
+        self.addCleanup(fresh_client.close)
+        readback = fresh_client.get(path)
+        self.assertEqual(readback.status_code, 200, readback.text)
+        self.assertEqual(readback.json(), expected)
+        self.assertIn("no-store", readback.headers["cache-control"])
+        self.assertEqual(self.client.get("/applications/app-small/rounds/2/responses").json(), [])
+
         # Closing Round 2 locks further edits
         self.rounds.update_round(
             Round(
@@ -514,6 +536,43 @@ class RoundEndpointsTests(unittest.TestCase):
         )
         self.assertEqual(closed_edit.status_code, 403)
         self.assertEqual(closed_edit.json()["detail"], "round_not_active")
+        self.assertEqual(self.client.get(path).json(), expected)
+
+    def test_responses_require_authentication_and_onboarding(self) -> None:
+        path = "/applications/app-1/rounds/2/responses"
+        self.active_claims = FirebaseClaims(
+            uid="u_incomplete", email="inc@vitstudent.ac.in", name="Incomplete",
+            picture=None, sign_in_provider="google.com",
+        )
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"], "registration_required")
+        del self.app.dependency_overrides[get_token_claims]
+        self.assertEqual(self.client.get(path).status_code, 401)
+
+    def test_responses_verify_ownership_and_round_before_reading(self) -> None:
+        with patch.object(ResponsesRepository, "get_responses_from_application") as read:
+            for app_id in ("app-other", "missing"):
+                response = self.client.get(f"/applications/{app_id}/rounds/2/responses")
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()["detail"], "application_not_found")
+            missing = self.client.get("/applications/app-1/rounds/3/responses")
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json()["detail"], "round_not_found")
+            self.assertEqual(self.client.get("/applications/app-1/rounds/0/responses").status_code, 422)
+            self.settings.current_cycle = 2028
+            self.assertEqual(self.client.get("/applications/app-1/rounds/2/responses").status_code, 404)
+            read.assert_not_called()
+
+    def test_responses_distinguish_empty_from_database_failure(self) -> None:
+        path = "/applications/app-1/rounds/2/responses"
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+        with patch.object(self.db, "query", side_effect=DatabaseError("unavailable")):
+            response = self.client.get(path)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"], "database_unavailable")
 
     def test_get_result_respects_published_flag(self) -> None:
         self.results.create_result(

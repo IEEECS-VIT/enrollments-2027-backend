@@ -57,6 +57,15 @@ class ResponseOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class SubmittedResponse(BaseModel):
+    """One saved answer returned to its author, without grading or question metadata."""
+
+    question_id: str
+    response: str
+    created_at: datetime
+    last_modified_at: datetime
+
+
 class RoundResultOut(BaseModel):
     """Public representation of a round result once published."""
 

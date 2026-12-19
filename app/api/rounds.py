@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 
 from app.auth.dependencies import get_current_user
 from app.config import Settings, get_settings
+from app.db import DatabaseError
 from app.db.models import User
 from app.db.repository import (
     ApplicationsRepository,
@@ -31,12 +32,14 @@ from app.rounds.schemas import (
     ResponseOut,
     ResultResponse,
     RoundStatusResponse,
+    SubmittedResponse,
 )
 from app.rounds.service import (
     InvalidSubmission,
     RoundAccessDenied,
     RoundConflict,
     RoundResourceNotFound,
+    get_round_responses,
     get_round_result,
     get_round_status,
     start_attempt,
@@ -280,6 +283,54 @@ def update_response_endpoint(
         InvalidSubmission,
     ) as exc:
         raise _to_http_exception(exc) from exc
+
+
+@router.get(
+    "/applications/{application_id}/rounds/{round_id}/responses",
+    response_model=list[SubmittedResponse],
+    summary="List my saved Round 2 answers",
+    responses={
+        401: {"description": "Missing or invalid token"},
+        403: {"description": "Onboarding incomplete or readback unavailable for this round"},
+        404: {"description": "Application not found for this user or round not found"},
+        503: {"description": "Database or authentication service unavailable"},
+    },
+)
+def responses_endpoint(
+    application_id: str,
+    round_id: Annotated[int, Path(ge=1)],
+    response: Response,
+    user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    applications: ApplicationsRepository = Depends(get_applications_repository),
+    rounds: RoundsRepository = Depends(get_rounds_repository),
+    responses: ResponsesRepository = Depends(get_responses_repository),
+    results: ResultsRepository = Depends(get_results_repository),
+) -> list[SubmittedResponse]:
+    """Return the current cycle's saved answers, or an empty list before submission.
+
+    Round 2 answers remain visible after the round closes. Timed Round 1
+    answers are never available through this endpoint.
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return get_round_responses(
+            user=user,
+            application_id=application_id,
+            round_id=round_id,
+            settings=settings,
+            applications=applications,
+            rounds=rounds,
+            responses=responses,
+            results=results,
+        )
+    except (RoundResourceNotFound, RoundAccessDenied) as exc:
+        raise _to_http_exception(exc) from exc
+    except DatabaseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="database_unavailable",
+        ) from exc
 
 
 @router.get(

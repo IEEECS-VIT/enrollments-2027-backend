@@ -34,6 +34,7 @@ from app.rounds.schemas import (
     ResponseOut,
     ResultResponse,
     RoundResultOut,
+    SubmittedResponse,
 )
 
 R1_QUESTION_COUNT = 10
@@ -383,6 +384,44 @@ def update_response(
         raise RoundResourceNotFound("response_not_found") from exc
 
     return ResponseOut.model_validate(updated)
+
+
+def get_round_responses(
+    user: User,
+    application_id: str,
+    round_id: int,
+    settings: Settings,
+    applications: ApplicationsRepository,
+    rounds: RoundsRepository,
+    responses: ResponsesRepository,
+    results: ResultsRepository,
+) -> list[SubmittedResponse]:
+    """Allow owners to review Round 2 submissions even after editing closes."""
+    cycle = settings.current_cycle
+    _validate_application_and_round(
+        user,
+        application_id,
+        round_id,
+        cycle,
+        applications,
+        rounds,
+        results,
+        require_active=False,
+        require_in_progress=False,
+        require_prev_qualification=False,
+    )
+    if round_id != 2:
+        raise RoundAccessDenied("responses_only_available_in_round_2")
+
+    return [
+        SubmittedResponse(
+            question_id=answer.id,
+            response=answer.response,
+            created_at=answer.created_at,
+            last_modified_at=answer.last_modified_at,
+        )
+        for answer in responses.get_responses_from_application(cycle, round_id, application_id)
+    ]
 
 
 def get_round_result(
