@@ -20,6 +20,7 @@ from app.db.models import (
     Application,
     ApplicationStatus,
     Domain,
+    Response,
     ResultStatus,
     Round,
     RoundResult,
@@ -30,6 +31,7 @@ from app.db.models import (
 from app.db.repository import (
     ApplicationsRepository,
     DomainsRepository,
+    ResponsesRepository,
     ResultsRepository,
     RoundsRepository,
     UsersRepository,
@@ -265,9 +267,44 @@ class DynamoDBIntegrationTests(unittest.TestCase):
                 domains.update_subdomain(renamed)
                 self.assertEqual(domains.get_subdomain("TECH", "WEB"), renamed)
                 self.assertEqual(domains.get_catalog(), ((domain,), (renamed,)))
+                self._check_response_readback(db, user)
                 self._check_application_withdrawal(db, user)
             finally:
                 table.delete()
+
+    def _check_response_readback(self, db: Database, user: User) -> None:
+        """Read a finalized application's answers, scoped to one round and owner."""
+        now = datetime.now(timezone.utc)
+        RoundsRepository(db).create_round(Round(
+            cycle=2027, number=2, status=RoundStatus.CLOSED,
+            created_at=now, last_modified_at=now,
+        ))
+        responses = ResponsesRepository(db, ApplicationsRepository(db))
+        for round_no, app_id, question_id in (
+            (2, "app-1", "proj-2"),
+            (2, "app-1", "proj-1"),
+            (1, "app-1", "quiz"),
+            (2, "app-2", "other-user"),
+        ):
+            responses.create_response(Response(
+                cycle=2027, round_number=round_no, application_id=app_id,
+                id=question_id, response=question_id, created_at=now, last_modified_at=now,
+            ))
+        responses.update_response(2027, 2, "app-1", "proj-1", "edited")
+        app = create_app()
+        app.dependency_overrides[get_database] = lambda: db
+        app.dependency_overrides[get_settings] = lambda: Settings(current_cycle=2027)
+        app.dependency_overrides[get_current_user] = lambda: user
+        client = TestClient(app)
+        self.addCleanup(client.close)
+        result = client.get("/applications/app-1/rounds/2/responses")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            [(item["question_id"], item["response"]) for item in result.json()],
+            [("proj-1", "edited"), ("proj-2", "proj-2")],
+        )
+        self.assertEqual(client.get("/applications/app-2/rounds/2/responses").status_code, 404)
+        self.assertEqual(client.get("/applications/app-1/rounds/1/responses").status_code, 403)
 
     def _check_application_withdrawal(self, db: Database, user: User) -> None:
         """Exercise HTTP withdrawal and its conditional writes against DynamoDB."""

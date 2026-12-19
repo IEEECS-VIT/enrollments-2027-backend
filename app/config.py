@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
         cors_origins (str): A comma-separated list of allowed origins
             for Cross-Origin Resource Sharing (CORS).
-            Defaults to "http://localhost:8080".
+            Defaults to "http://localhost:3000".
 
         firebase_project_id (str): The Firebase project identifier.
             Defaults to an empty string.
@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     port: int = 8000
 
-    cors_origins: str = "http://localhost:8080"
+    cors_origins: str = "http://localhost:3000"
 
     firebase_project_id: str = ""
     google_application_credentials: str | None = None
