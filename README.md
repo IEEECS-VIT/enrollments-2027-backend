@@ -63,30 +63,29 @@ src/
 ### 1. Clone the Repository
 
 ```bash
-git clone <repository-url>
-cd <project-folder>
+git clone https://github.com/IEEECS-VIT/enrollments-2027-backend.git
+cd enrollments-2027-backend
 ```
 
 ### 2. Install Dependencies
 
-Example:
+Activate a Python 3.14 virtual environment, then install the backend dependencies.
 
 ```bash
-npm install
+python -m pip install -r requirements.txt
 ```
 
 ### 3. Configure Environment Variables
 
-Create a `.env` file in the root directory and define the required variables.
-
-Refer to `.env.example` for the list of required keys.
+Copy [`.env.example`](.env.example) to `.env`. Set the Firebase project and credentials, and
+point the app at an existing DynamoDB table. The example assumes DynamoDB Local on port 8000.
 
 ### 4. Run the Project
 
-Example:
+Load the environment before starting the app so the database layer sees the same settings.
 
 ```bash
-npm run dev
+python -m uvicorn app.main:app --reload --env-file .env --port 8001
 ```
 
 ---
@@ -123,13 +122,18 @@ This enables:
 
 ## Environment Variables
 
-List all required environment variables and briefly explain their purpose.
+The local Next.js frontend defaults to `http://localhost:3000`. In production set
+`CORS_ORIGINS` to the actual frontend origin, for example `https://enrollments.example.org`.
+Separate multiple origins with commas and omit paths and trailing slashes.
 
-| Variable Name | Description |
-|--------------|------------|
-| DATABASE_URL | Database connection string |
-| API_KEY      | Third-party API key |
-| PORT         | Application port |
+Set `FIREBASE_PROJECT_ID` and configure credentials using `GOOGLE_APPLICATION_CREDENTIALS`
+(file path), `FIREBASE_CREDENTIALS_JSON` (inline secret), or Application Default Credentials.
+Keep credentials out of version control.
+
+Set `DYNAMODB_TABLE_NAME` and `AWS_REGION`. For AWS-hosted tables, remove
+`DYNAMODB_ENDPOINT_URL` and the dummy keys from the example and use your AWS credentials.
+Check enrollment flags before deploying. Both default to enabled and the DynamoDB
+`APP_FLAGS` row takes precedence at startup.
 
 ---
 
@@ -143,15 +147,16 @@ Describe:
 
 ---
 
-## Testing (If Applicable)
-
-Provide instructions to run tests.
-
-Example:
+## Testing
 
 ```bash
-npm test
+python -m unittest discover -s tests
 ```
+
+To include the DynamoDB integration test, run DynamoDB Local and set
+`DYNAMODB_TEST_ENDPOINT_URL` to its loopback URL. The test creates and deletes its own
+temporary table. CI runs the suite with DynamoDB Local on port 18000 for pull requests
+targeting `dev` or `main`.
 ---
 
 ## Project Status

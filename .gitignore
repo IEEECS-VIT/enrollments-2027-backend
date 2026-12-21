@@ -1,0 +1,41 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+firebase-credentials*.json
+credentials*.json
+.aws/
+
+# Student data (VTOP lists, exports); never commit these
+*.csv
+*.xlsx
+*.xls
+/data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+/env/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
