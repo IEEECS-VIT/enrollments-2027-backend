@@ -34,6 +34,7 @@ from app.db.repository import (
 )
 from app.dependencies import get_database
 from app.main import create_app
+from fake_db_support import TransactionSupport
 
 
 NOW = datetime(2027, 1, 1, tzinfo=timezone.utc)
@@ -52,7 +53,7 @@ def _matches_condition(item: dict, condition: ConditionBase) -> bool:
     raise NotImplementedError(f"Unsupported condition operator: {op!r}")
 
 
-class InMemoryTestDatabase:
+class InMemoryTestDatabase(TransactionSupport):
     PK = "PK"
     SK = "SK"
     to_dynamo = staticmethod(Database.to_dynamo)
@@ -69,7 +70,7 @@ class InMemoryTestDatabase:
             raise ConditionFailedError("Condition check failed")
         self.items[key] = self.to_dynamo(item)
 
-    def get_item(self, pk: str, sk: str) -> dict | None:
+    def get_item(self, pk: str, sk: str, consistent_read: bool = False) -> dict | None:
         item = self.items.get((pk, sk))
         return self.from_dynamo(item) if item is not None else None
 
@@ -474,6 +475,11 @@ class RoundEndpointsTests(unittest.TestCase):
             ),
             user_id="u1",
         )
+        # Qualification counts only once round 1 results are published.
+        hidden = self.client.post("/applications/app-1/rounds/2/attempt")
+        self.assertEqual(hidden.status_code, 403)
+        self.assertEqual(hidden.json()["detail"], "previous_round_not_qualified")
+        self.settings.published_rounds = "1"
         first = self.client.post("/applications/app-1/rounds/2/attempt")
         second = self.client.post("/applications/app-1/rounds/2/attempt")
         self.assertEqual(first.status_code, 200)

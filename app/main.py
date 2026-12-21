@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 import anyio
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.applications import router as applications_router
@@ -14,29 +16,23 @@ from app.api.health import router as health_router
 from app.api.rounds import router as rounds_router
 from app.auth.firebase import init_firebase
 from app.config import get_settings
-from app.db import Database
-from app.db.repository import ConfigRepository
+from app.db import DatabaseError, InvalidRequestError
+from app.dependencies import get_app_flags_cache, get_database
+
+logger = logging.getLogger(__name__)
 
 
-def _load_app_flags_from_db() -> None:
-    """Populate the ``Settings`` singleton from the ``APP_FLAGS`` DynamoDB row.
+def _warm_app_flags() -> None:
+    """Read ``APP_FLAGS`` once at startup so the first requests are fast.
 
-    The row is assumed to always exist in production. Any failure (missing
-    table, unavailable DB, etc.) is swallowed so the application keeps running
-    on the ``.env`` defaults defined on ``Settings``.
+    Optional: on failure, requests read the row themselves and answer 503
+    until it can be read.
     """
-    try:
-        flags = ConfigRepository(Database()).get_app_flags()
-    except Exception:
-        return
-    if flags is None:
-        return
     settings = get_settings()
-    settings.current_cycle = flags.current_cycle
-    settings.published_rounds = flags.published_rounds
-    settings.quiz_grace_seconds = flags.quiz_grace_seconds
-    settings.enrollment_open = flags.enrollment_open
-    settings.domain_selection_enabled = flags.domain_selection_enabled
+    try:
+        get_app_flags_cache(get_database()).get(settings.app_flags_cache_seconds)
+    except Exception:
+        logger.warning("APP_FLAGS could not be read at startup", exc_info=True)
 
 
 @asynccontextmanager
@@ -46,21 +42,39 @@ async def lifespan(_app: FastAPI):
     # DynamoDB resource, so the pool size bounds per-worker memory.
     anyio.to_thread.current_default_thread_limiter().total_tokens = get_settings().threadpool_size
     init_firebase()
-    _load_app_flags_from_db()
+    _warm_app_flags()
     yield
 
 
 def create_app() -> FastAPI:
     """Build the FastAPI application."""
     settings = get_settings()
+    is_production = settings.app_env.strip().lower() == "production"
 
     app = FastAPI(
         title="IEEE-CS Enrollments 2027",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        # The interactive docs and schema stay off in production.
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
     )
+
+    @app.exception_handler(DatabaseError)
+    async def database_unavailable(_request: Request, _exc: DatabaseError) -> JSONResponse:
+        # Routes map expected database failures themselves; this catches the rest.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "database_unavailable"},
+        )
+
+    @app.exception_handler(InvalidRequestError)
+    async def invalid_request(_request: Request, _exc: InvalidRequestError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": "invalid_request"},
+        )
 
     app.add_middleware(
         CORSMiddleware,

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from boto3.dynamodb.conditions import Attr
 
-from ..db import ConditionFailedError, Database
+from ..db import ConditionFailedError, Database, TransactPut
 from ..models import Application, ApplicationStatus
 
 
@@ -45,6 +46,10 @@ class ApplicationsRepository:
     GSI1_SK = "GSI1SK"
     GSI2_PK = "GSI2PK"
     GSI2_SK = "GSI2SK"
+    # Per user and cycle: ``version`` changes on every guarded create, so two
+    # creates that checked the same selection cannot both commit. The prefix
+    # must not start with ``CYCLE#``, which application queries scan.
+    SELECTION_SK_PREFIX = "SELECTION#"
 
     def __init__(self, db: Database) -> None:
         """Initialize the repository with a ``Database`` dependency.
@@ -251,7 +256,21 @@ class ApplicationsRepository:
         )
         return self._from_item(updated)
 
-    def create_application(self, application: Application) -> Application:
+    def _selection_sk(self, cycle: int) -> str:
+        return f"{self.SELECTION_SK_PREFIX}{cycle}"
+
+    def get_selection_version(self, user_id: str, cycle: int) -> str | None:
+        """Read the user's selection version for a cycle, or ``None`` if unset.
+
+        Pass it to ``create_application(selection_version=...)`` after
+        checking the user's current applications against the selection rules.
+        """
+        item = self.db.get_item(self._pk(user_id), self._selection_sk(cycle), consistent_read=True)
+        return item.get("version") if item else None
+
+    def create_application(
+        self, application: Application, *, selection_version: str | None | object = ...
+    ) -> Application:
         """Persist a new application while enforcing uniqueness per ``(user_id, cycle, subdomain)``.
 
         The caller is responsible for assigning ``application.id`` prior to
@@ -259,6 +278,10 @@ class ApplicationsRepository:
 
         Args:
             application: Validated ``Application`` model to insert.
+            selection_version: The version from ``get_selection_version`` the
+                caller's checks were based on. The insert then only succeeds if
+                no other guarded create committed since, which makes limits
+                such as the domain count atomic. Omit to insert unguarded.
 
         Returns:
             Application: The persisted ``Application`` model.
@@ -266,7 +289,8 @@ class ApplicationsRepository:
         Raises:
             ValueError: If the user already has an application for the same
                 ``(cycle, subdomain_code)``.
-            ConditionFailedError: If an application with the same key already exists.
+            ConditionFailedError: If an application with the same key already
+                exists, or the selection changed since ``selection_version``.
             DatabaseError: If DynamoDB operations fail.
         """
         self._ensure_unique_subdomain(
@@ -274,7 +298,27 @@ class ApplicationsRepository:
             application.cycle,
             application.subdomain_code,
         )
-        self.db.put_item(self._to_item(application), overwrite=False)
+        if selection_version is ...:
+            self.db.put_item(self._to_item(application), overwrite=False)
+            return application
+
+        selection = {
+            self.db.PK: self._pk(application.user_id),
+            self.db.SK: self._selection_sk(application.cycle),
+            "version": uuid4().hex,
+            "last_modified_at": datetime.now(timezone.utc),
+        }
+        self.db.transact_write([
+            TransactPut(
+                selection,
+                condition=(
+                    Attr(self.db.PK).not_exists()
+                    if selection_version is None
+                    else Attr("version").eq(selection_version)
+                ),
+            ),
+            TransactPut(self._to_item(application), condition=Attr(self.db.PK).not_exists()),
+        ])
         return application
 
     def get_application(
@@ -308,12 +352,15 @@ class ApplicationsRepository:
         self,
         user_id: str,
         cycle: int | None = None,
+        *,
+        consistent_read: bool = False,
     ) -> list[Application]:
         """Retrieve all applications for a user, optionally filtered by cycle (Access Pattern UAP2).
 
         Args:
             user_id: Identifier of the user.
             cycle: Optional enrollment cycle year to narrow the query.
+            consistent_read: Include writes committed just before the call.
 
         Returns:
             list[Application]: List of matching applications (empty list if none).
@@ -325,6 +372,7 @@ class ApplicationsRepository:
         items = self.db.query(
             pk=self._pk(user_id),
             sk_begins_with=self._cycle_prefix(cycle),
+            consistent_read=consistent_read,
         )
         return [self._from_item(item) for item in items]
 
