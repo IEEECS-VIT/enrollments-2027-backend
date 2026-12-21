@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth.firebase import (
@@ -16,6 +16,7 @@ from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.repository import UsersRepository
 from app.dependencies import get_users_repository
+from app.rate_limit import RATE_LIMITED
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -41,6 +42,7 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def get_token_claims(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> FirebaseClaims:
@@ -52,13 +54,15 @@ def get_token_claims(
         2. Sign-in provider must be Google.
         3. Email must be verified.
         4. Email domain must be in ``ALLOWED_EMAIL_DOMAINS``.
-        5. The Firebase account must not be disabled, deleted or revoked
+        5. The account must be within ``RATE_LIMIT_USER_PER_MINUTE``.
+        6. The Firebase account must not be disabled, deleted or revoked
            (checked last, as it may need a call to Firebase).
 
     Raises:
         HTTPException: 401 for a missing/invalid/expired/revoked token;
             403 for a non-Google provider, unverified email, or disallowed
-            domain; 503 if Firebase cannot be reached or is misconfigured.
+            domain; 429 with ``Retry-After`` over the per-account rate
+            limit; 503 if Firebase cannot be reached or is misconfigured.
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized("missing_token")
@@ -85,6 +89,18 @@ def get_token_claims(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="email_domain_not_allowed",
             )
+
+        # Per-account limit, also before the account lookup so a flood from
+        # one account never reaches Firebase.
+        limiter = getattr(request.app.state, "user_rate_limiter", None)
+        if settings.rate_limit_enabled and limiter is not None:
+            retry_after = limiter.hit(f"user:{decoded['uid']}", settings.rate_limit_user_per_minute)
+            if retry_after is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=RATE_LIMITED,
+                    headers={"Retry-After": str(retry_after)},
+                )
 
     try:
         decoded = verify_id_token(credentials.credentials, policy=enforce_policy)

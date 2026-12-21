@@ -18,6 +18,7 @@ from app.auth.firebase import init_firebase
 from app.config import get_settings
 from app.db import DatabaseError, InvalidRequestError
 from app.dependencies import get_app_flags_cache, get_database
+from app.rate_limit import RateLimitMiddleware, SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,17 @@ def create_app() -> FastAPI:
             content={"detail": "invalid_request"},
         )
 
+    # Per-request state, one set per app so separate apps never share counters.
+    app.state.user_rate_limiter = SlidingWindowLimiter()
+    app.state.config_cache = None
+
+    # Added before CORS, so CORS wraps it: preflights pass and 429s carry
+    # CORS headers for allowed origins.
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings=settings,
+        limiter=SlidingWindowLimiter(),
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -428,6 +429,7 @@ class AuthOrderTests(unittest.TestCase):
             self.addCleanup(target.stop)
         self.settings = Settings(_env_file=None, allowed_email_domains="vitstudent.ac.in")
         self.credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="token")
+        self.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
 
     def claims(self, email, provider="google.com", verified=True):
         return {"uid": email, "iat": 1_000, "email": email, "email_verified": verified,
@@ -438,7 +440,7 @@ class AuthOrderTests(unittest.TestCase):
         with patch.object(fb.auth, "verify_id_token", return_value=decoded), \
                 patch.object(fb.auth, "get_user", return_value=account) as get_user:
             try:
-                return get_token_claims(self.credentials, self.settings), get_user.call_count
+                return get_token_claims(self.request, self.credentials, self.settings), get_user.call_count
             except HTTPException as exc:
                 return exc.detail, get_user.call_count
 
