@@ -13,7 +13,7 @@ from app.auth.schemas import (
     RegisterRequest,
     UserOut,
 )
-from app.db import ConditionFailedError, Database, DatabaseError
+from app.db import ConditionFailedError, Database, DatabaseError, TransactPut, TransactUpdate
 from app.db.models import User
 from app.db.repository import UsersRepository
 
@@ -111,41 +111,36 @@ def register_user(
     if user.username is not None and user.mobile_no is not None:
         return RegisterResult(user=user, created=False)
 
+    # Claim the username and complete the profile in one transaction, so a
+    # user never ends up holding a username lock their profile doesn't use.
     db: Database = users.db
     lock_pk = f"{USERNAME_LOCK_PREFIX}{payload.username}"
-    created_locks: list[str] = []
-    success = False
-
+    now = datetime.now(timezone.utc)
     try:
-        acquired, created = db.acquire_lock(lock_pk, LOCK_SK, claims.uid)
-        if created:
-            created_locks.append(lock_pk)
-        if not acquired:
-            raise RegistrationConflict("username_taken")
-
-        now = datetime.now(timezone.utc)
-        updates: dict[str, object] = {
-            "username": payload.username,
-            "mobile_no": payload.mobile_no,
-            "last_modified_at": now,
-        }
-
-        updated = users.update_user(user.id, updates)
-        success = True
-        return RegisterResult(user=updated, created=True)
-
-    except ConditionFailedError:
+        db.transact_write([
+            TransactPut(
+                {db.PK: lock_pk, db.SK: LOCK_SK, "item": claims.uid, "created_at": now},
+                condition=Attr(db.PK).not_exists() | Attr("item").eq(claims.uid),
+            ),
+            TransactUpdate(
+                f"{UsersRepository.PK_PREFIX}{user.id}",
+                UsersRepository.PROFILE_SK,
+                {"username": payload.username, "mobile_no": payload.mobile_no, "last_modified_at": now},
+                # Only a profile without a username (or with this one, from an
+                # earlier partial registration) may take it.
+                condition=Attr(db.PK).exists() & (
+                    Attr("username").not_exists()
+                    | Attr("username").attribute_type("NULL")
+                    | Attr("username").eq(payload.username)
+                ),
+            ),
+        ])
+    except ConditionFailedError as exc:
         existing = users.get_user(claims.uid)
-        if (
-            existing is not None
-            and existing.username is not None
-            and existing.mobile_no is not None
-        ):
-            success = True
+        if existing is not None and existing.username is not None and existing.mobile_no is not None:
             return RegisterResult(user=existing, created=False)
-        raise RegistrationConflict("already_registered")
+        if exc.reasons and exc.reasons[0] == "ConditionalCheckFailed":
+            raise RegistrationConflict("username_taken") from exc
+        raise RegistrationConflict("already_registered") from exc
 
-    finally:
-        if not success:
-            for created_lock_pk in created_locks:
-                db.release_lock(created_lock_pk, LOCK_SK, claims.uid)
+    return RegisterResult(user=users.get_user(user.id), created=True)

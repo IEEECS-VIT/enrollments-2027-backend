@@ -17,6 +17,10 @@ from app.db.repository import (
 from app.rounds.schemas import RoundResultOut
 
 
+MAX_DOMAINS = 2
+SELECTION_ATTEMPTS = 3
+
+
 class ApplicationAccessDenied(Exception):
     """Enrollment or selection settings prohibit the operation."""
 
@@ -43,7 +47,9 @@ def create_application(
     """Validate the current-cycle selection and persist a new application.
 
     A deterministic ID makes concurrent creates for the same user, cycle,
-    and subdomain contend on the same conditional DynamoDB write.
+    and subdomain contend on the same conditional DynamoDB write. The
+    two-domain limit is checked against a versioned selection record, so
+    parallel creates for different domains cannot both pass the check.
     """
     if not settings.enrollment_open:
         raise ApplicationAccessDenied("enrollment_closed")
@@ -54,38 +60,48 @@ def create_application(
     if domains.get_subdomain(payload.domain, payload.subdomain) is None:
         raise InvalidApplication("invalid_subdomain")
 
-    existing = applications.get_applications_from_user(user.id, settings.current_cycle)
-    if any(app.subdomain_code == payload.subdomain for app in existing):
-        raise ApplicationConflict("application_already_exists")
+    for _ in range(SELECTION_ATTEMPTS):
+        version = applications.get_selection_version(user.id, settings.current_cycle)
+        existing = applications.get_applications_from_user(
+            user.id, settings.current_cycle, consistent_read=True
+        )
+        if any(app.subdomain_code == payload.subdomain for app in existing):
+            raise ApplicationConflict("application_already_exists")
 
-    existing_domains = {app.domain_code for app in existing}
-    if payload.domain not in existing_domains and len(existing_domains) >= 2:
-        raise InvalidApplication("domain_limit_exceeded")
+        existing_domains = {app.domain_code for app in existing}
+        if payload.domain not in existing_domains and len(existing_domains) >= MAX_DOMAINS:
+            raise InvalidApplication("domain_limit_exceeded")
 
-    now = datetime.now(timezone.utc)
-    application = Application(
-        id=uuid5(NAMESPACE_URL, repr((user.id, settings.current_cycle, payload.subdomain))).hex,
-        user_id=user.id,
-        cycle=settings.current_cycle,
-        domain_code=payload.domain,
-        subdomain_code=payload.subdomain,
-        created_at=now,
-        last_modified_at=now,
-    )
-    try:
-        saved = applications.create_application(application)
-    except ConditionFailedError as exc:
-        raise ApplicationConflict("application_already_exists") from exc
-    except ValueError as exc:
-        # The repository also checks legacy applications with arbitrary IDs.
-        # Re-read to distinguish a duplicate from invalid stored data.
-        if any(
-            app.subdomain_code == payload.subdomain
-            for app in applications.get_applications_from_user(user.id, settings.current_cycle)
-        ):
-            raise ApplicationConflict("application_already_exists") from exc
-        raise
-    return ApplicationOut.model_validate(saved)
+        now = datetime.now(timezone.utc)
+        application = Application(
+            id=uuid5(NAMESPACE_URL, repr((user.id, settings.current_cycle, payload.subdomain))).hex,
+            user_id=user.id,
+            cycle=settings.current_cycle,
+            domain_code=payload.domain,
+            subdomain_code=payload.subdomain,
+            created_at=now,
+            last_modified_at=now,
+        )
+        try:
+            saved = applications.create_application(application, selection_version=version)
+            return ApplicationOut.model_validate(saved)
+        except ConditionFailedError:
+            # Another create committed first, or this one is a duplicate.
+            # Check again against the latest applications.
+            continue
+        except ValueError as exc:
+            # The repository also checks legacy applications with arbitrary IDs.
+            # Re-read to distinguish a duplicate from invalid stored data.
+            if any(
+                app.subdomain_code == payload.subdomain
+                for app in applications.get_applications_from_user(
+                    user.id, settings.current_cycle, consistent_read=True
+                )
+            ):
+                raise ApplicationConflict("application_already_exists") from exc
+            raise
+    # Only reachable if the user's selection kept changing under us.
+    raise ApplicationConflict("selection_changed")
 
 
 def withdraw_application(
@@ -148,13 +164,20 @@ def get_dashboard(
                 continue
             attempt = attempts.get_attempt(application.cycle, round_.number, application.id)
             result = results.get_result(application.cycle, round_.number, application.id) if round_.number in published else None
+            if result is not None and result.status is ResultStatus.PENDING:
+                result = None  # a score without a decision is not shown
             state = "locked"
             if result is not None:
                 state = "qualified" if result.status is ResultStatus.QUALIFIED else "disqualified"
             elif round_.status is RoundStatus.CLOSED:
                 state = "awaiting_result"
             elif application.status is ApplicationStatus.IN_PROGRESS:
-                previous = results.get_result(application.cycle, round_.number - 1, application.id) if round_.number > 1 else None
+                # Unlock only on a published qualification, so the state of
+                # the next round cannot reveal an unpublished decision.
+                previous = (
+                    results.get_result(application.cycle, round_.number - 1, application.id)
+                    if round_.number > 1 and round_.number - 1 in published else None
+                )
                 if round_.number == 1 or (previous is not None and previous.status is ResultStatus.QUALIFIED):
                     state = "available"
                     if attempt is not None:

@@ -269,6 +269,7 @@ class DynamoDBIntegrationTests(unittest.TestCase):
                 self.assertEqual(domains.get_catalog(), ((domain,), (renamed,)))
                 self._check_response_readback(db, user)
                 self._check_application_withdrawal(db, user)
+                self._check_security_fixes(db, now)
             finally:
                 table.delete()
 
@@ -340,6 +341,90 @@ class DynamoDBIntegrationTests(unittest.TestCase):
         with self.assertRaises(ConditionFailedError):
             applications.delete_unstarted_application(snapshot)
         self.assertEqual(client.delete(endpoint).status_code, 409)
+
+    def _check_security_fixes(self, db: Database, now: datetime) -> None:
+        """Transactions, flags parsing and conditional updates on real DynamoDB."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.applications.schemas import CreateApplicationRequest
+        from app.applications.service import ApplicationConflict, InvalidApplication, create_application
+        from app.auth.dependencies import FirebaseClaims
+        from app.auth.schemas import RegisterRequest
+        from app.auth.service import RegistrationConflict, register_user
+        from app.db.repository import ConfigRepository
+
+        # APP_FLAGS rows carry table keys; they must still parse.
+        db.put_item({
+            "PK": "APP_FLAGS", "SK": "SELF", "current_cycle": 2027, "published_rounds": "1",
+            "quiz_grace_seconds": 15, "enrollment_open": False, "domain_selection_enabled": True,
+            "created_at": now, "last_modified_at": now,
+        })
+        self.assertFalse(ConfigRepository(db).get_app_flags().enrollment_open)
+
+        # A conditional update keeps its own values (no placeholder clash).
+        applications = ApplicationsRepository(db)
+        applications.create_application(Application(
+            id="lock-check", user_id="user-9", cycle=2027, domain_code="TECH", subdomain_code="X",
+            created_at=now, last_modified_at=now,
+        ))
+        applications.mark_activity_started("user-9", 2027, "lock-check")
+        self.assertIs(db.get_item("USER#user-9", "CYCLE#2027#APPL#lock-check")["withdrawal_locked"], True)
+
+        # Parallel creates across three domains: at most two commit.
+        users = UsersRepository(db)
+        domains = DomainsRepository(db)
+        for code in ("MGMT", "DESIGN"):
+            domains.create_domain(Domain(code=code, name=code, created_at=now, last_modified_at=now))
+        for code in ("TECH", "MGMT", "DESIGN"):
+            domains.create_subdomain(Subdomain(domain_code=code, code=f"{code}R", name=code,
+                                               created_at=now, last_modified_at=now))
+        racer = User(id="racer", name="Racer", reg_no="25BCE9999", email="racer@example.com",
+                     created_at=now, last_modified_at=now)
+        settings = Settings(current_cycle=2027, enrollment_open=True, domain_selection_enabled=True)
+
+        def create(code):
+            try:
+                create_application(racer, CreateApplicationRequest(domain=code, subdomain=f"{code}R"),
+                                   settings, applications, domains)
+                return "created"
+            except (InvalidApplication, ApplicationConflict) as exc:
+                return str(exc)
+
+        for _ in range(5):
+            for app in applications.get_applications_from_user("racer", 2027, consistent_read=True):
+                db.delete_item("USER#racer", f"CYCLE#2027#APPL#{app.id}")
+            with ThreadPoolExecutor(3) as pool:
+                outcomes = list(pool.map(create, ("TECH", "MGMT", "DESIGN")))
+            stored = {a.domain_code for a in applications.get_applications_from_user("racer", 2027, consistent_read=True)}
+            self.assertLessEqual(len(stored), 2, outcomes)
+            self.assertEqual(outcomes.count("created"), len(stored), outcomes)
+
+        # Username registration is one transaction: no orphaned locks.
+        users.create_user(User(id="reg-1", name="Reg", reg_no="25BCE7777", email="reg1@example.com",
+                               created_at=now, last_modified_at=now))
+        users.create_user(User(id="reg-2", name="Reg", reg_no="25BCE7778", email="reg2@example.com",
+                               created_at=now, last_modified_at=now))
+
+        def register(uid, name):
+            claims = FirebaseClaims(uid=uid, email=f"{uid}@example.com", name=None, picture=None,
+                                    sign_in_provider="google.com")
+            return register_user(RegisterRequest(username=name, mobile_no="9876543210"), claims, users)
+
+        self.assertTrue(register("reg-1", "racer_one").created)
+        with self.assertRaises(RegistrationConflict) as error:
+            register("reg-2", "racer_one")
+        self.assertEqual(error.exception.field, "username_taken")
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda name: self._safe(register, "reg-2", name), ("n_a", "n_b", "n_c")))
+        held = [n for n in ("n_a", "n_b", "n_c") if db.get_item(f"UNIQUE#USERNAME#{n}", "UNIQUE")]
+        self.assertEqual(held, [users.get_user("reg-2").username])
+
+    @staticmethod
+    def _safe(fn, *args):
+        try:
+            return fn(*args)
+        except Exception as exc:  # conflicts are expected in the race
+            return exc
 
 
 if __name__ == "__main__":

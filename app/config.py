@@ -51,6 +51,12 @@ class Settings(BaseSettings):
             catalog before scanning the table again. Admin edits reach
             students within this time. Defaults to 600.
 
+        app_flags_cache_seconds (int): How long each worker reuses the
+            ``APP_FLAGS`` row (enrollment open, selection, published rounds,
+            cycle, quiz grace) before reading it again. Admin changes reach
+            students within this time. 0 reads it on every request.
+            Defaults to 10.
+
         auth_revocation_cache_seconds (int): How long each worker trusts a
             user's Firebase revocation and disabled state before asking
             Firebase again. A revoked or disabled account keeps access for at
@@ -74,6 +80,7 @@ class Settings(BaseSettings):
     threadpool_size: int = Field(default=20, ge=1)
     catalog_cache_seconds: int = Field(default=600, ge=0)
     auth_revocation_cache_seconds: int = Field(default=300, ge=0)
+    app_flags_cache_seconds: int = Field(default=10, ge=0)
 
     enrollment_open: bool = True
     domain_selection_enabled: bool = True

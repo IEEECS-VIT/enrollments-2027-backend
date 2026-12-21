@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from boto3.dynamodb.conditions import AttributeBase, ConditionBase
 
 from app.db import ConditionFailedError, Database
+from fake_db_support import TransactionSupport
 from app.db.models import (
     Application,
     ApplicationStatus,
@@ -53,7 +54,7 @@ def _matches_condition(item: dict, condition: ConditionBase) -> bool:
     raise NotImplementedError(f"Unsupported condition operator in MemoryDatabase: {op!r}")
 
 
-class MemoryDatabase:
+class MemoryDatabase(TransactionSupport):
     PK = "PK"
     SK = "SK"
     to_dynamo = staticmethod(Database.to_dynamo)
@@ -70,7 +71,7 @@ class MemoryDatabase:
             raise ConditionFailedError("Condition check failed")
         self.items[key] = self.to_dynamo(item)
 
-    def get_item(self, pk, sk):
+    def get_item(self, pk, sk, consistent_read=False):
         item = self.items.get((pk, sk))
         return self.from_dynamo(item) if item is not None else None
 

@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from boto3.dynamodb.conditions import Attr
+from pydantic import ValidationError
 
-from ..db import Database
+from ..db import Database, DatabaseError
 from ..models.app_flags import AppFlags
 
 
@@ -59,11 +60,19 @@ class ConfigRepository:
         Returns:
             AppFlags | None: The parsed flags row, or None when the row is
             absent (callers fall back to ``.env`` defaults).
+
+        Raises:
+            DatabaseError: If the read fails or the stored row is invalid.
         """
-        item = self.db.get_item(self.PK, self.SK)
+        # Admin changes must be visible to the next read on any worker.
+        item = self.db.get_item(self.PK, self.SK, consistent_read=True)
         if item is None:
             return None
-        return AppFlags.model_validate(item)
+        # The row also carries table keys, which are not flags.
+        try:
+            return AppFlags.model_validate({k: item[k] for k in AppFlags.model_fields if k in item})
+        except ValidationError as exc:
+            raise DatabaseError("Invalid APP_FLAGS row") from exc
 
     def update_app_flags(self, flags: AppFlags) -> AppFlags:
         """Replace the singleton application flags row.

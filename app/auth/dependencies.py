@@ -52,6 +52,8 @@ def get_token_claims(
         2. Sign-in provider must be Google.
         3. Email must be verified.
         4. Email domain must be in ``ALLOWED_EMAIL_DOMAINS``.
+        5. The Firebase account must not be disabled, deleted or revoked
+           (checked last, as it may need a call to Firebase).
 
     Raises:
         HTTPException: 401 for a missing/invalid/expired/revoked token;
@@ -61,8 +63,31 @@ def get_token_claims(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized("missing_token")
 
+    def enforce_policy(decoded: dict) -> None:
+        # Runs before the Firebase account lookup; see verify_id_token.
+        firebase_claim = decoded.get("firebase") or {}
+        if firebase_claim.get("sign_in_provider") != "google.com":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="google_sign_in_required",
+            )
+
+        email = decoded.get("email")
+        if not email or decoded.get("email_verified") is not True:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="email_not_verified",
+            )
+
+        domain = email.rsplit("@", 1)[-1].lower()
+        if domain not in settings.allowed_email_domain_list:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="email_domain_not_allowed",
+            )
+
     try:
-        decoded = verify_id_token(credentials.credentials)
+        decoded = verify_id_token(credentials.credentials, policy=enforce_policy)
     except TokenVerificationError as exc:
         raise _unauthorized("invalid_token") from exc
     except TokenVerificationUnavailable as exc:
@@ -76,27 +101,8 @@ def get_token_claims(
             detail="auth_unavailable",
         ) from exc
 
-    firebase_claim = decoded.get("firebase") or {}
-    provider = firebase_claim.get("sign_in_provider")
-    if provider != "google.com":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="google_sign_in_required",
-        )
-
-    email = decoded.get("email")
-    if not email or decoded.get("email_verified") is not True:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="email_not_verified",
-        )
-
-    domain = email.rsplit("@", 1)[-1].lower()
-    if domain not in settings.allowed_email_domain_list:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="email_domain_not_allowed",
-        )
+    email = decoded["email"]
+    provider = decoded["firebase"]["sign_in_provider"]
 
     return FirebaseClaims(
         uid=decoded["uid"],

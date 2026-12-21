@@ -1,11 +1,12 @@
 import os
+from dataclasses import dataclass
 from threading import Lock, local
-from typing import Optional, Iterable, Any
+from typing import Optional, Iterable, Any, Sequence
 from decimal import Decimal
 from datetime import datetime, timezone
 
 import boto3
-from boto3.dynamodb.conditions import Attr, ConditionBase, Key
+from boto3.dynamodb.conditions import Attr, ConditionBase, ConditionExpressionBuilder, Key
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -15,7 +16,57 @@ class DatabaseError(Exception):
 
 
 class ConditionFailedError(Exception):
-    """Raised when a conditional DynamoDB write operation fails."""
+    """Raised when a conditional DynamoDB write operation fails.
+
+    For transactions, ``reasons`` holds DynamoDB's cancellation code for each
+    action in order (``None`` for actions that did not fail).
+    """
+
+    def __init__(self, message: str = "Condition check failed", reasons: Sequence[Optional[str]] = ()) -> None:
+        super().__init__(message)
+        self.reasons = tuple(reasons)
+
+
+class InvalidRequestError(Exception):
+    """Raised when DynamoDB rejects a request as invalid, e.g. an oversized key.
+
+    Deliberately not a ``DatabaseError``: the request is at fault, not the
+    database, so the API answers 400 instead of 503.
+    """
+
+
+def _client_error(e: ClientError) -> Exception:
+    """Map a boto3 ``ClientError`` to the wrapper's exception types."""
+    if e.response.get("Error", {}).get("Code") == "ValidationException":
+        return InvalidRequestError(str(e))
+    return DatabaseError(str(e))
+
+
+@dataclass(frozen=True)
+class TransactPut:
+    """Insert or replace ``item`` inside a transaction."""
+
+    item: dict
+    condition: Optional[ConditionBase] = None
+
+
+@dataclass(frozen=True)
+class TransactUpdate:
+    """Set ``updates`` on an item inside a transaction."""
+
+    pk: str
+    sk: str
+    updates: dict
+    condition: Optional[ConditionBase] = None
+
+
+@dataclass(frozen=True)
+class TransactDelete:
+    """Delete an item inside a transaction."""
+
+    pk: str
+    sk: str
+    condition: Optional[ConditionBase] = None
 
 
 class Database:
@@ -74,7 +125,7 @@ class Database:
         except (BotoCoreError, ClientError) as e:
             raise DatabaseError(str(e)) from e
 
-    def get_item(self, pk: str, sk: str) -> Optional[dict]:
+    def get_item(self, pk: str, sk: str, *, consistent_read: bool = False) -> Optional[dict]:
         """Retrieves a single item using its partition and sort key.
 
         Performs a GetItem operation in the configured DynamoDB table
@@ -82,6 +133,7 @@ class Database:
         Args:
             pk: Partition key of the item.
             sk: Sort key of the item.
+            consistent_read: Read the latest committed value.
 
         Returns:
             Optional[dict]: The retrieved item as a Python dictionary,
@@ -91,8 +143,12 @@ class Database:
             DatabaseError: If the DynamoDB operation fails.
         """
         try:
-            resp = self.table.get_item(Key={self.PK: pk, self.SK: sk})
+            resp = self.table.get_item(
+                Key={self.PK: pk, self.SK: sk}, ConsistentRead=consistent_read
+            )
         except ClientError as e:
+            raise _client_error(e) from e
+        except BotoCoreError as e:
             raise DatabaseError(str(e)) from e
 
         item = resp.get("Item")
@@ -214,6 +270,8 @@ class Database:
         try:
             resp = self.table.query(**kwargs)
         except ClientError as e:
+            raise _client_error(e) from e
+        except BotoCoreError as e:
             raise DatabaseError(str(e)) from e
 
         return self.from_dynamo(resp.get("Items", [])), resp.get("LastEvaluatedKey")
@@ -363,6 +421,8 @@ class Database:
             try:
                 resp = self.table.scan(**kwargs)
             except ClientError as e:
+                raise _client_error(e) from e
+            except BotoCoreError as e:
                 raise DatabaseError(str(e)) from e
 
             items.extend(self.from_dynamo(resp.get("Items", [])))
@@ -402,6 +462,8 @@ class Database:
                 try:
                     resp = self.resource.batch_get_item(RequestItems=request)
                 except ClientError as e:
+                    raise _client_error(e) from e
+                except BotoCoreError as e:
                     raise DatabaseError(str(e)) from e
 
                 results.extend(resp.get("Responses", {}).get(self.table_name, []))
@@ -504,9 +566,10 @@ class Database:
         names, values, parts = {}, {}, []
 
         for i, (field, val) in enumerate(updates.items()):
+            # boto3 names condition placeholders #n0 and :v0, so avoid both here.
             names[f"#f{i}"] = field
-            values[f":v{i}"] = self.to_dynamo(val)
-            parts.append(f"#f{i} = :v{i}")
+            values[f":f{i}"] = self.to_dynamo(val)
+            parts.append(f"#f{i} = :f{i}")
 
         kwargs: dict[str, Any] = {
             "Key": {self.PK: pk, self.SK: sk},
@@ -547,6 +610,74 @@ class Database:
         if condition is not None:
             kwargs["ConditionExpression"] = condition
         self.run_write(self.table.delete_item, kwargs)
+
+    def transact_write(
+        self, actions: Sequence["TransactPut | TransactUpdate | TransactDelete"]
+    ) -> None:
+        """Apply up to 100 writes atomically: all succeed or none do.
+
+        Conditions are boto3 condition objects, as for the single-item methods.
+
+        Raises:
+            ValueError: If a put item lacks PK or SK, or an update touches them.
+            ConditionFailedError: If any condition failed or the transaction
+                conflicted with another one. ``reasons`` gives the per-action codes.
+            DatabaseError: If the DynamoDB operation fails for another reason.
+        """
+        writes: list[dict[str, Any]] = []
+        for action in actions:
+            if isinstance(action, TransactPut):
+                if self.PK not in action.item or self.SK not in action.item:
+                    raise ValueError("Item must contain PK or SK")
+                kind, params = "Put", {"Item": self.to_dynamo(action.item)}
+            elif isinstance(action, TransactUpdate):
+                if not action.updates:
+                    raise ValueError("updates should not be empty")
+                if self.PK in action.updates or self.SK in action.updates:
+                    raise ValueError("Cannot update key attributes")
+                fields = list(action.updates)
+                kind, params = "Update", {
+                    "Key": {self.PK: action.pk, self.SK: action.sk},
+                    "UpdateExpression": "SET " + ", ".join(f"#f{i} = :f{i}" for i in range(len(fields))),
+                    "ExpressionAttributeNames": {f"#f{i}": field for i, field in enumerate(fields)},
+                    "ExpressionAttributeValues": {
+                        f":f{i}": self.to_dynamo(action.updates[field]) for i, field in enumerate(fields)
+                    },
+                }
+            elif isinstance(action, TransactDelete):
+                kind, params = "Delete", {"Key": {self.PK: action.pk, self.SK: action.sk}}
+            else:
+                raise TypeError(f"Unsupported transaction action: {action!r}")
+            params["TableName"] = self.table_name
+            if action.condition is not None:
+                # boto3 only expands condition objects at the top level of a
+                # request, so build each action's expression here.
+                built = ConditionExpressionBuilder().build_expression(action.condition)
+                params["ConditionExpression"] = built.condition_expression
+                params.setdefault("ExpressionAttributeNames", {}).update(built.attribute_name_placeholders)
+                if built.attribute_value_placeholders:
+                    params.setdefault("ExpressionAttributeValues", {}).update(
+                        self.to_dynamo(built.attribute_value_placeholders)
+                    )
+            writes.append({kind: params})
+
+        try:
+            # The resource's client serializes the plain Python values.
+            self.table.meta.client.transact_write_items(TransactItems=writes)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code")
+            reasons = [
+                None if r.get("Code") in (None, "None") else r.get("Code")
+                for r in e.response.get("CancellationReasons", [])
+            ]
+            if code == "TransactionConflictException" or (
+                code == "TransactionCanceledException"
+                and any(r in {"ConditionalCheckFailed", "TransactionConflict"} for r in reasons)
+            ):
+                raise ConditionFailedError("Transaction cancelled", reasons) from e
+            raise _client_error(e) from e
+        except BotoCoreError as e:
+            raise DatabaseError(str(e)) from e
 
     def acquire_lock(self, pk: str, sk: str, item: str) -> tuple[bool, bool]:
         """Try to reserve a unique value with a conditional put
@@ -684,4 +815,6 @@ class Database:
             code = e.response.get("Error", {}).get("Code")
             if code == "ConditionalCheckFailedException":
                 raise ConditionFailedError("Condition check failed") from e
+            raise _client_error(e) from e
+        except BotoCoreError as e:
             raise DatabaseError(str(e)) from e
