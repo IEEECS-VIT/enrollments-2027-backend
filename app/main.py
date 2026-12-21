@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+import anyio
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -39,7 +41,10 @@ def _load_app_flags_from_db() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize Firebase Admin SDK on startup."""
+    """Initialize Firebase Admin SDK on startup and size the worker thread pool."""
+    # Synchronous endpoints run in this pool. Each thread keeps its own
+    # DynamoDB resource, so the pool size bounds per-worker memory.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = get_settings().threadpool_size
     init_firebase()
     _load_app_flags_from_db()
     yield

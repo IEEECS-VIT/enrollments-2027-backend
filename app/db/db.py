@@ -1,11 +1,12 @@
 import os
-from threading import local
+from threading import Lock, local
 from typing import Optional, Iterable, Any
 from decimal import Decimal
 from datetime import datetime, timezone
 
 import boto3
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 
@@ -36,14 +37,28 @@ class Database:
         self._region = os.getenv("AWS_REGION")
         self._endpoint = os.getenv("DYNAMODB_ENDPOINT_URL")
         self._worker = local()
+        # One session per process. Building a session loads the AWS service
+        # models (~10 MB and ~150 ms of CPU), so a session per thread exhausted
+        # memory under load. Sessions are not thread-safe, so resources are
+        # created from it under a lock; each thread still gets its own resource.
+        self._session = boto3.Session()
+        self._session_lock = Lock()
+        self._config = Config(
+            max_pool_connections=int(os.getenv("DYNAMODB_MAX_POOL_CONNECTIONS", "10")),
+            retries={"mode": "standard", "max_attempts": 3},
+        )
 
     @property
     def resource(self):
         """The Database wrapper is shared, but boto3 resources belong to one worker thread."""
         if not hasattr(self._worker, "resource"):
-            self._worker.resource = boto3.Session().resource(
-                "dynamodb", region_name=self._region, endpoint_url=self._endpoint
-            )
+            with self._session_lock:
+                self._worker.resource = self._session.resource(
+                    "dynamodb",
+                    region_name=self._region,
+                    endpoint_url=self._endpoint,
+                    config=self._config,
+                )
         return self._worker.resource
 
     @property
