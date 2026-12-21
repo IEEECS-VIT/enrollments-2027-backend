@@ -5,12 +5,12 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 
-from app.config import Settings, get_settings
+from app.config import Settings
 from app.db import DatabaseError
 from app.db.models import RoundStatus
 from app.db.repository import DomainsRepository, RoundsRepository
 from app.db.repository.rounds_repository import MultipleActiveRoundsError
-from app.dependencies import get_domains_repository, get_rounds_repository
+from app.dependencies import get_request_settings, get_domains_repository, get_rounds_repository
 
 
 class SubdomainConfig(BaseModel):
@@ -59,7 +59,7 @@ router = APIRouter(tags=["config"])
     responses={409: {"description": "Multiple rounds are active in the current cycle."}},
 )
 def get_config(
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_request_settings),
     domains_repository: DomainsRepository = Depends(get_domains_repository),
     rounds_repository: RoundsRepository = Depends(get_rounds_repository),
 ) -> ConfigResponse:

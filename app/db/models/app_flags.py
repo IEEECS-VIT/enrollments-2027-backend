@@ -9,7 +9,7 @@ class AppFlags(BaseModel):
     """Runtime feature flags and cycle configuration.
 
     These values are sourced from the singleton ``APP_FLAGS`` row in DynamoDB
-    at application startup, overriding the ``.env`` defaults defined on
+    per request (cached briefly per worker), overriding the ``.env`` defaults defined on
     :class:`app.config.Settings`.
     """
 

@@ -1,6 +1,8 @@
 """Authenticated application selection and dashboard routes."""
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 
 from app.applications.schemas import ApplicationOut, CreateApplicationRequest, DashboardResponse
 from app.applications.service import (
@@ -8,14 +10,16 @@ from app.applications.service import (
     create_application, get_dashboard, withdraw_application,
 )
 from app.auth.dependencies import get_current_user
-from app.config import Settings, get_settings
+from app.config import Settings
 from app.db import DatabaseError
 from app.db.models import User
+from app.rounds.schemas import MAX_ID_LENGTH
 from app.db.repository import (
     ApplicationsRepository, AttemptsRepository, DomainsRepository,
     ResultsRepository, RoundsRepository,
 )
 from app.dependencies import (
+    get_request_settings,
     get_applications_repository, get_attempts_repository, get_domains_repository,
     get_results_repository, get_rounds_repository,
 )
@@ -40,7 +44,7 @@ def list_applications_endpoint(
 def create_application_endpoint(
     payload: CreateApplicationRequest,
     user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_request_settings),
     applications: ApplicationsRepository = Depends(get_applications_repository),
     domains: DomainsRepository = Depends(get_domains_repository),
 ) -> ApplicationOut:
@@ -69,9 +73,9 @@ def create_application_endpoint(
     summary="Withdraw my application",
 )
 def withdraw_application_endpoint(
-    application_id: str,
+    application_id: Annotated[str, Path(min_length=1, max_length=MAX_ID_LENGTH)],
     user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_request_settings),
     applications: ApplicationsRepository = Depends(get_applications_repository),
 ) -> Response:
     """Withdraw before starting any round while enrollment and selection are open.
@@ -96,7 +100,7 @@ def withdraw_application_endpoint(
 @router.get("/dashboard", response_model=DashboardResponse, summary="Get my application dashboard")
 def dashboard_endpoint(
     user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_request_settings),
     applications: ApplicationsRepository = Depends(get_applications_repository),
     rounds: RoundsRepository = Depends(get_rounds_repository),
     attempts: AttemptsRepository = Depends(get_attempts_repository),

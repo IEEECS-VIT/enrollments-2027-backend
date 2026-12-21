@@ -1,3 +1,19 @@
-from .db import Database, DatabaseError, ConditionFailedError
+from .db import (
+    ConditionFailedError,
+    Database,
+    DatabaseError,
+    InvalidRequestError,
+    TransactDelete,
+    TransactPut,
+    TransactUpdate,
+)
 
-__all__ = ["Database", "DatabaseError", "ConditionFailedError"]
+__all__ = [
+    "Database",
+    "DatabaseError",
+    "ConditionFailedError",
+    "InvalidRequestError",
+    "TransactPut",
+    "TransactUpdate",
+    "TransactDelete",
+]

@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import QuestionType, ResultStatus
 
+# Bounds on client-supplied values. Keys built from ids must stay within
+# DynamoDB's key size limits; answers are short text or links.
+MAX_ID_LENGTH = 128
+MAX_RESPONSE_LENGTH = 5000
+
 
 class QuestionOut(BaseModel):
     """Public representation of a round question shown to an applicant.
@@ -34,8 +39,8 @@ class AttemptResponse(BaseModel):
 class RespondRequest(BaseModel):
     """Payload for ``POST`` and ``PUT`` on ``/applications/{application_id}/rounds/{round_id}/respond``."""
 
-    question_id: str = Field(min_length=1)
-    response: str = Field(min_length=1)
+    question_id: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
+    response: str = Field(min_length=1, max_length=MAX_RESPONSE_LENGTH)
 
     model_config = ConfigDict(
         str_strip_whitespace=True,

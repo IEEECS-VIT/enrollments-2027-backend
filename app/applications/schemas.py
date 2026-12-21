@@ -6,14 +6,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import ApplicationStatus, RoundStatus
-from app.rounds.schemas import RoundResultOut
+from app.rounds.schemas import MAX_ID_LENGTH, RoundResultOut
 
 
 class CreateApplicationRequest(BaseModel):
     """Select a catalog domain and subdomain in the current cycle."""
 
-    domain: str = Field(min_length=1)
-    subdomain: str = Field(min_length=1)
+    domain: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
+    subdomain: str = Field(min_length=1, max_length=MAX_ID_LENGTH)
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 

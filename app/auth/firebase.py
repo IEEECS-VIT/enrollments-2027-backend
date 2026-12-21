@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from functools import lru_cache
 from threading import Lock
 from time import monotonic
@@ -105,7 +106,7 @@ def clear_account_state_cache() -> None:
         _account_state.clear()
 
 
-def verify_id_token(id_token: str) -> dict:
+def verify_id_token(id_token: str, policy: Callable[[dict], None] | None = None) -> dict:
     """
     Verify a Firebase ID token and return its decoded claims
 
@@ -116,6 +117,9 @@ def verify_id_token(id_token: str) -> dict:
 
     Args:
         id_token: Raw JWT as sent by the client in Authorization header
+        policy: Optional check on the verified claims, run before the account
+            lookup so tokens the app would reject anyway (wrong provider or
+            email domain) never cost a call to Firebase. It rejects by raising.
 
     Returns:
         dict: Verified token claims
@@ -144,6 +148,9 @@ def verify_id_token(id_token: str) -> dict:
         raise TokenVerificationUnavailable(
             "Unable to fetch Firebase signing certificates"
         ) from e
+
+    if policy is not None:
+        policy(decoded)
 
     disabled, valid_after_ms = _account_state_for(
         decoded["uid"], get_settings().auth_revocation_cache_seconds

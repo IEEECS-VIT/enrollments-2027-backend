@@ -68,8 +68,14 @@ def _validate_application_and_round(
     require_active: bool = True,
     require_in_progress: bool = True,
     require_prev_qualification: bool = True,
+    published_rounds: frozenset[int] | set[int] = frozenset(),
 ) -> tuple[Application, Round]:
-    """Verify application ownership, round existence/state, and prior-round qualification."""
+    """Verify application ownership, round existence/state, and prior-round qualification.
+
+    The previous round counts as qualified only once its results are
+    published. Until then every applicant gets the same refusal, so the
+    response cannot reveal an unpublished decision.
+    """
     application = applications.get_application(user.id, cycle, application_id)
     if application is None:
         raise RoundResourceNotFound("application_not_found")
@@ -85,6 +91,8 @@ def _validate_application_and_round(
         raise RoundAccessDenied("round_not_active")
 
     if require_prev_qualification and round_id > 1:
+        if round_id - 1 not in published_rounds:
+            raise RoundAccessDenied("previous_round_not_qualified")
         prev_result = results.get_result(cycle, round_id - 1, application_id)
         if prev_result is None or prev_result.status is not ResultStatus.QUALIFIED:
             raise RoundAccessDenied("previous_round_not_qualified")
@@ -141,18 +149,29 @@ def _validate_submission_window_and_question(
         applications,
         rounds,
         results,
+        published_rounds=set(settings.published_round_list),
     )
 
+    # Every round hands out its questions through the attempt, which also
+    # fixes the timer, so answers need one. Clients always start the attempt
+    # first because that is the only way to receive the questions.
     attempt = attempts.get_attempt(cycle, round_id, application_id)
-    if round_id == 1:
-        if attempt is None:
-            raise RoundAccessDenied("attempt_not_started")
-        if payload.question_id not in attempt.question_ids:
-            raise RoundAccessDenied("question_not_in_attempt")
+    if attempt is None:
+        raise RoundAccessDenied("attempt_not_started")
 
     question = questions.get_question(
         cycle, round_id, application.subdomain_code, payload.question_id
     )
+    if payload.question_id not in attempt.question_ids:
+        if round_id == 1 or question is None:
+            raise RoundAccessDenied("question_not_in_attempt")
+        # Round 2+: if none of the assigned questions still exist, the attempt
+        # serves the whole current pool (see start_attempt), so allow it.
+        pool_ids = {
+            q.id for q in questions.get_questions_for_subdomain(cycle, round_id, application.subdomain_code)
+        }
+        if pool_ids & set(attempt.question_ids):
+            raise RoundAccessDenied("question_not_in_attempt")
     if question is None:
         raise RoundResourceNotFound("question_not_found")
 
@@ -228,6 +247,7 @@ def start_attempt(
         applications,
         rounds,
         results,
+        published_rounds=set(settings.published_round_list),
     )
 
     pool = questions.get_questions_for_subdomain(
@@ -452,6 +472,9 @@ def get_round_result(
         return ResultResponse(published=False, result=None)
 
     result = results.get_result(cycle, round_id, application_id)
+    if result is not None and result.status is ResultStatus.PENDING:
+        # Grading changed after publication. Show nothing until a decision exists.
+        return ResultResponse(published=False, result=None)
     if result is None:
         raise RoundResourceNotFound("result_not_found")
 
