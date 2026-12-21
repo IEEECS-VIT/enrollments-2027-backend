@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.config import get_settings
 from app.db import Database
 from app.db.repository import (
     ApplicationsRepository,
@@ -64,7 +65,9 @@ def get_domains_repository(
     db: Annotated[Database, Depends(get_database)],
 ) -> DomainsRepository:
     """Reuse the catalog cache across requests for the same database."""
-    return DomainsRepository(db)
+    repository = DomainsRepository(db)
+    repository.CATALOG_TTL_SECONDS = get_settings().catalog_cache_seconds
+    return repository
 
 
 def get_applications_repository(

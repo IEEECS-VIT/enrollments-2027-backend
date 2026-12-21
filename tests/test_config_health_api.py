@@ -74,11 +74,12 @@ class ConfigHealthApiTests(unittest.TestCase):
     def test_cache_expiry_and_invalidation_after_write(self):
         with patch("app.db.repository.domains_repository.monotonic", return_value=100) as clock, \
                 patch.object(self.db, "scan", wraps=self.db.scan) as scan:
+            ttl = self.domains.CATALOG_TTL_SECONDS
             self.assertEqual(self.domains.get_catalog(), ((), ()))
-            clock.return_value = 159
+            clock.return_value = 100 + ttl - 1
             self.domains.get_catalog()
             self.assertEqual(scan.call_count, 1)
-            clock.return_value = 160
+            clock.return_value = 100 + ttl
             self.domains.get_catalog()
             self.assertEqual(scan.call_count, 2)
             domain = self.domains.create_domain(Domain(

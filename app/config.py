@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -41,6 +42,19 @@ class Settings(BaseSettings):
         quiz_grace_seconds (int): Grace buffer in seconds added to timed round
             submission deadlines to tolerate network latency.
             Defaults to 15.
+
+        threadpool_size (int): Threads per worker process for synchronous
+            endpoints. Each thread holds its own DynamoDB resource.
+            Defaults to 20.
+
+        catalog_cache_seconds (int): How long each worker reuses the domain
+            catalog before scanning the table again. Admin edits reach
+            students within this time. Defaults to 600.
+
+        auth_revocation_cache_seconds (int): How long each worker trusts a
+            user's Firebase revocation and disabled state before asking
+            Firebase again. A revoked or disabled account keeps access for at
+            most this long. 0 checks Firebase on every request. Defaults to 300.
     """
 
     app_env: str = "development"
@@ -56,6 +70,10 @@ class Settings(BaseSettings):
     current_cycle: int = 2027
     published_rounds: str = ""
     quiz_grace_seconds: int = 15
+
+    threadpool_size: int = Field(default=20, ge=1)
+    catalog_cache_seconds: int = Field(default=600, ge=0)
+    auth_revocation_cache_seconds: int = Field(default=300, ge=0)
 
     enrollment_open: bool = True
     domain_selection_enabled: bool = True
